@@ -37,6 +37,14 @@ const UNKNOWN_WIDTH = 184;
 const UNKNOWN_HEIGHT = 62;
 const GROUP_GAP = 34;
 
+let sharedElk: InstanceType<typeof ELK> | undefined;
+function getElk(): InstanceType<typeof ELK> {
+  if (!sharedElk) {
+    sharedElk = new ELK();
+  }
+  return sharedElk;
+}
+
 function flowEdge(edge: GraphEdge): Edge {
   return {
     id: edge.id,
@@ -83,7 +91,7 @@ async function layoutFocusedGraph(functions: PublicFunction[], edges: GraphEdge[
   const childIds = new Set(children.map((child) => child.id));
   const visibleEdges = edges.filter((edge) => childIds.has(edge.source) && childIds.has(edge.target));
   const internalEdges: ElkEdge[] = visibleEdges.map((edge) => ({ id: edge.id, source: edge.source, target: edge.target }));
-  const elk = new ELK();
+  const elk = getElk();
   const graph: ElkGraph = {
     id: 'focused-flow',
     layoutOptions: {
@@ -138,7 +146,7 @@ export async function layoutGraph(
     return layoutFocusedGraph(functions, sourceEdges);
   }
 
-  const elk = new ELK();
+  const elk = getElk();
   const functionsByFile = new Map<string, PublicFunction[]>();
   for (const fn of functions) {
     const fileFunctions = functionsByFile.get(fn.file) ?? [];
@@ -149,26 +157,15 @@ export async function layoutGraph(
   const nodes: Node[] = [];
   const visibleFunctionIds = new Set<string>();
   const visibleUnknownIds = new Set<string>();
-  let offset = 0;
 
-  for (const file of files) {
+  // Lay out independent file groups in parallel before stacking them vertically.
+  const prepared = await Promise.all(files.map(async (file) => {
     const fileFunctions = functionsByFile.get(file) ?? [];
     const collapsed = collapsedFiles.has(file);
     const groupId = `file::${file}`;
     if (collapsed) {
-      nodes.push({
-        id: groupId,
-        type: 'fileGroup',
-        position: { x: 0, y: offset },
-        data: { label: file, count: fileFunctions.length, collapsed: true, file },
-        style: { width: 300, height: 62 },
-        draggable: false,
-        selectable: false
-      });
-      offset += 62 + GROUP_GAP;
-      continue;
+      return { file, fileFunctions, collapsed: true as const, groupId };
     }
-
     const visibleIds = new Set(fileFunctions.map((fn) => fn.id));
     const unknownNodes = new Map<string, { id: string; raw: string }>();
     for (const edge of sourceEdges) {
@@ -196,37 +193,55 @@ export async function layoutGraph(
       edges: internalEdges
     };
     const laidOut = await elk.layout(graph as any) as ElkGraph;
-    const laidChildren = new Map((laidOut.children ?? []).map((child) => [child.id, child]));
-    const groupWidth = Math.max(300, (laidOut.width ?? 300));
-    const groupHeight = Math.max(62, (laidOut.height ?? 62));
+    return { file, fileFunctions, collapsed: false as const, groupId, unknownNodes, laidOut };
+  }));
+
+  let offset = 0;
+  for (const item of prepared) {
+    if (item.collapsed) {
+      nodes.push({
+        id: item.groupId,
+        type: 'fileGroup',
+        position: { x: 0, y: offset },
+        data: { label: item.file, count: item.fileFunctions.length, collapsed: true, file: item.file },
+        style: { width: 300, height: 62 },
+        draggable: false,
+        selectable: false
+      });
+      offset += 62 + GROUP_GAP;
+      continue;
+    }
+    const laidChildren = new Map((item.laidOut.children ?? []).map((child) => [child.id, child]));
+    const groupWidth = Math.max(300, (item.laidOut.width ?? 300));
+    const groupHeight = Math.max(62, (item.laidOut.height ?? 62));
     nodes.push({
-      id: groupId,
+      id: item.groupId,
       type: 'fileGroup',
       position: { x: 0, y: offset },
-      data: { label: file, count: fileFunctions.length, collapsed: false, file },
+      data: { label: item.file, count: item.fileFunctions.length, collapsed: false, file: item.file },
       style: { width: groupWidth, height: groupHeight },
       draggable: false,
       selectable: false
     });
-    for (const fn of fileFunctions) {
+    for (const fn of item.fileFunctions) {
       visibleFunctionIds.add(fn.id);
       const child = laidChildren.get(fn.id);
       nodes.push({
         id: fn.id,
         type: 'function',
-        parentId: groupId,
+        parentId: item.groupId,
         position: { x: child?.x ?? 18, y: child?.y ?? 54 },
         data: { function: fn },
         style: { width: FUNCTION_WIDTH, height: FUNCTION_HEIGHT }
       });
     }
-    for (const unknown of unknownNodes.values()) {
+    for (const unknown of item.unknownNodes.values()) {
       visibleUnknownIds.add(unknown.id);
       const child = laidChildren.get(unknown.id);
       nodes.push({
         id: unknown.id,
         type: 'unknown',
-        parentId: groupId,
+        parentId: item.groupId,
         position: { x: child?.x ?? 18, y: child?.y ?? 54 },
         data: { raw: unknown.raw },
         style: { width: UNKNOWN_WIDTH, height: UNKNOWN_HEIGHT }

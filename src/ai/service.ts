@@ -127,12 +127,29 @@ export class AiService {
   }
 
   async resolveCall(call: CallSite, candidates: FunctionNode[]): Promise<string> {
-    const publicCandidates: AiCandidate[] = candidates.slice(0, 80).map((fn) => ({
-      id: fn.id,
-      file: fn.file,
-      qualifiedName: fn.qualifiedName,
-      signature: fn.signature
-    }));
+    const rawName = (call.raw.split('.').pop() ?? call.raw).toLowerCase();
+    const callDir = call.file.includes('/') ? call.file.slice(0, call.file.lastIndexOf('/')) : '';
+    const score = (fn: FunctionNode): number => {
+      let value = 0;
+      const fnName = fn.name.toLowerCase();
+      if (fnName === rawName) value += 100;
+      else if (fn.qualifiedName.toLowerCase().endsWith(rawName)) value += 60;
+      else if (fnName.includes(rawName) || rawName.includes(fnName)) value += 25;
+      if (fn.file === call.file) value += 30;
+      else if (callDir && fn.file.startsWith(`${callDir}/`)) value += 15;
+      if (call.kind === 'jsx' && fn.isComponent) value += 40;
+      if (fn.isExported) value += 5;
+      return value;
+    };
+    const publicCandidates: AiCandidate[] = [...candidates]
+      .sort((a, b) => score(b) - score(a) || a.file.localeCompare(b.file) || a.qualifiedName.localeCompare(b.qualifiedName))
+      .slice(0, 80)
+      .map((fn) => ({
+        id: fn.id,
+        file: fn.file,
+        qualifiedName: fn.qualifiedName,
+        signature: fn.signature
+      }));
     const content = JSON.stringify({ call, candidates: publicCandidates });
     assertAiSafe(call.absolutePath, content);
     const prompt = `Choose the best static target for this unresolved call. Return only JSON with file and qualifiedName fields, or null. Do not guess if no candidate is a good match. Call: ${JSON.stringify({ file: call.file, raw: call.raw, line: call.line })}\nCandidates: ${JSON.stringify(publicCandidates.map(({ id: _id, ...candidate }) => candidate))}`;

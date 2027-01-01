@@ -1,9 +1,10 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { scanWorkspace, isSupportedSourcePath, isPathIgnored, MAX_FILE_BYTES, toPosix } from './scanner';
+import { scanWorkspace, isSupportedSourcePath, isPathIgnored, languageForFile, MAX_FILE_BYTES, toPosix } from './scanner';
 import { ParserEngine } from './parser/engine';
 import { parseFile } from './parser/parseFile';
 import { makeSnapshot } from './graph';
+import { clearModulePathAliasCache } from './moduleResolution';
 import type { AiSuggestion, DiscoveredFile, FunctionNode, ProjectSnapshot, ScanIssue } from './types';
 
 const yieldToEditor = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -18,6 +19,8 @@ export class RepositoryModel {
   private readonly parseCounts = new Map<string, number>();
   private readonly aiResolutions = new Map<string, string>();
   private readonly aiSuggestions = new Map<string, AiSuggestion>();
+  private readonly functionsById = new Map<string, FunctionNode>();
+  private cachedSnapshot: ProjectSnapshot | undefined;
   private roots: string[] = [];
   private issues: ScanIssue[] = [];
   private truncated = false;
@@ -33,8 +36,11 @@ export class RepositoryModel {
     this.parseCounts.clear();
     this.aiResolutions.clear();
     this.aiSuggestions.clear();
+    this.functionsById.clear();
+    this.cachedSnapshot = undefined;
     this.issues = [];
     this.truncated = false;
+    clearModulePathAliasCache();
     const discovered = await scanWorkspace(this.roots, { maxFiles: this.maxFiles });
     this.issues.push(...discovered.issues);
     this.truncated = discovered.truncated;
@@ -45,8 +51,9 @@ export class RepositoryModel {
       try {
         const source = await fs.readFile(file.absolutePath, 'utf8');
         const parsed = await parseFile(this.engine, this.displayFile(file, roots.length), source);
-        this.files.set(path.resolve(file.absolutePath), parsed);
-        this.parseCounts.set(path.resolve(file.absolutePath), 1);
+        const resolvedPath = path.resolve(file.absolutePath);
+        this.setParsedFile(resolvedPath, parsed);
+        this.parseCounts.set(resolvedPath, 1);
       } catch (error) {
         this.issues.push({ path: file.relativePath, reason: `Parse failed: ${(error as Error).message}` });
       }
@@ -57,6 +64,34 @@ export class RepositoryModel {
       }
     }
     return this.snapshot();
+  }
+
+  private setParsedFile(normalized: string, parsed: import('./types').ParsedFile): void {
+    const previous = this.files.get(normalized);
+    if (previous) {
+      for (const fn of previous.functions) {
+        this.functionsById.delete(fn.id);
+      }
+    }
+    this.files.set(normalized, parsed);
+    for (const fn of parsed.functions) {
+      this.functionsById.set(fn.id, fn);
+    }
+    this.cachedSnapshot = undefined;
+  }
+
+  private deleteParsedFile(normalized: string): void {
+    const previous = this.files.get(normalized);
+    if (!previous) return;
+    for (const fn of previous.functions) {
+      this.functionsById.delete(fn.id);
+    }
+    this.files.delete(normalized);
+    this.cachedSnapshot = undefined;
+  }
+
+  private invalidateSnapshot(): void {
+    this.cachedSnapshot = undefined;
   }
 
   private displayFile(file: DiscoveredFile, rootCount: number): DiscoveredFile {
@@ -81,7 +116,7 @@ export class RepositoryModel {
     const tracked = this.files.has(normalized);
     if (await isPathIgnored(normalized, this.roots)) {
       if (tracked) {
-        this.files.delete(normalized);
+        this.deleteParsedFile(normalized);
         return true;
       }
       return false;
@@ -89,18 +124,19 @@ export class RepositoryModel {
     if (!tracked && this.files.size >= this.maxFiles) {
       return false;
     }
+    const language = languageForFile(normalized)!;
     const rootCount = this.roots.length;
     const relativePath = this.displayFile({
       absolutePath: normalized,
       relativePath: toPosix(path.relative(root, normalized)),
       root,
-      language: (await import('./scanner')).languageForFile(normalized)!
+      language
     }, rootCount).relativePath;
     try {
       const stat = await fs.stat(normalized);
       if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
         if (tracked) {
-          this.files.delete(normalized);
+          this.deleteParsedFile(normalized);
           return true;
         }
         return false;
@@ -110,51 +146,57 @@ export class RepositoryModel {
         absolutePath: normalized,
         relativePath,
         root,
-        language: (await import('./scanner')).languageForFile(normalized)!
+        language
       };
       const parsed = await parseFile(this.engine, discovered, source);
-      this.files.set(normalized, parsed);
+      this.setParsedFile(normalized, parsed);
       this.parseCounts.set(normalized, (this.parseCounts.get(normalized) ?? 0) + 1);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        this.files.delete(normalized);
+        this.deleteParsedFile(normalized);
         return true;
       }
       this.issues.push({ path: relativePath, reason: `Parse failed: ${(error as Error).message}` });
+      this.invalidateSnapshot();
       return true;
     }
   }
 
   removeFile(absolutePath: string): void {
-    this.files.delete(path.resolve(absolutePath));
+    this.deleteParsedFile(path.resolve(absolutePath));
   }
 
   snapshot(): ProjectSnapshot {
+    if (this.cachedSnapshot) {
+      return this.cachedSnapshot;
+    }
     const files = [...this.files.values()];
     const base = makeSnapshot(files, this.issues, this.truncated, this.aiResolutions);
+    if (this.aiSuggestions.size === 0) {
+      this.cachedSnapshot = base;
+      return base;
+    }
     const unknownCalls = new Set(base.callSites.filter((call) => call.status === 'unknown').map((call) => call.id));
-    const functions = new Map(base.functions.map((fn) => [fn.id, fn]));
-    const suggestions = [...this.aiSuggestions.values()].filter((suggestion) => unknownCalls.has(suggestion.callId) && functions.has(suggestion.targetId));
-    if (suggestions.length !== this.aiSuggestions.size) {
-      // Drop stale suggestions as a side effect of deriving the public snapshot.
-      for (const suggestion of this.aiSuggestions.values()) {
-        if (!suggestions.some((current) => current.callId === suggestion.callId)) this.aiSuggestions.delete(suggestion.callId);
+    const functions = new Set(base.functions.map((fn) => fn.id));
+    const suggestions: AiSuggestion[] = [];
+    for (const [callId, suggestion] of this.aiSuggestions) {
+      if (unknownCalls.has(suggestion.callId) && functions.has(suggestion.targetId)) {
+        suggestions.push(suggestion);
+      } else {
+        this.aiSuggestions.delete(callId);
       }
     }
-    return suggestions.length > 0
-      ? makeSnapshot(files, this.issues, this.truncated, this.aiResolutions, suggestions)
+    // Attach surviving suggestions directly without re-running makeSnapshot().
+    const result: ProjectSnapshot = suggestions.length > 0
+      ? { ...base, aiSuggestions: suggestions }
       : base;
+    this.cachedSnapshot = result;
+    return result;
   }
 
   getFunction(id: string): FunctionNode | undefined {
-    for (const file of this.files.values()) {
-      const fn = file.functions.find((candidate) => candidate.id === id);
-      if (fn) {
-        return fn;
-      }
-    }
-    return undefined;
+    return this.functionsById.get(id);
   }
 
   getParseCount(absolutePath: string): number {
@@ -177,6 +219,7 @@ export class RepositoryModel {
       reason
     };
     this.aiSuggestions.set(callId, suggestion);
+    this.invalidateSnapshot();
     return suggestion;
   }
 
@@ -186,12 +229,14 @@ export class RepositoryModel {
     if (!suggestion) return false;
     if (accepted && !this.applyAiResolution(callId, suggestion.targetId)) return false;
     this.aiSuggestions.delete(callId);
+    this.invalidateSnapshot();
     return true;
   }
 
   clearAiResolutions(): void {
     this.aiResolutions.clear();
     this.aiSuggestions.clear();
+    this.invalidateSnapshot();
   }
 
   applyAiResolution(callId: string, targetId: string): boolean {
@@ -203,6 +248,7 @@ export class RepositoryModel {
       return false;
     }
     this.aiResolutions.set(callId, targetId);
+    this.invalidateSnapshot();
     return true;
   }
 }

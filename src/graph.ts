@@ -17,11 +17,12 @@ import { findMatchingPathAlias, matchModulePathAlias } from './moduleResolution'
 
 const PYTHON_STDLIB = new Set([
   'abc', 'argparse', 'ast', 'asyncio', 'base64', 'collections', 'contextlib', 'copy', 'csv',
-  'dataclasses', 'datetime', 'decimal', 'enum', 'functools', 'heapq', 'http', 'importlib',
-  'io', 'itertools', 'json', 'logging', 'math', 'multiprocessing', 'os', 'pathlib', 'pickle',
-  'random', 're', ' shutil'.trim(), 'socket', 'sqlite3', 'statistics', 'string', 'subprocess',
-  'sys', 'tempfile', 'threading', 'time', 'traceback', 'types', 'typing', 'unittest', 'urllib',
-  'uuid', 'venv', 'warnings', 'weakref', 'xml', 'zipfile'
+  'dataclasses', 'datetime', 'decimal', 'enum', 'functools', 'hashlib', 'heapq', 'hmac', 'http',
+  'importlib', 'inspect', 'io', 'itertools', 'json', 'logging', 'math', 'multiprocessing', 'os',
+  'pathlib', 'pickle', 'random', 're', 'shlex', 'shutil', 'signal', 'socket', 'sqlite3', 'ssl',
+  'statistics', 'string', 'struct', 'subprocess', 'sys', 'tempfile', 'textwrap', 'threading',
+  'time', 'traceback', 'types', 'typing', 'unittest', 'urllib', 'uuid', 'venv', 'warnings',
+  'weakref', 'xml', 'zipfile', 'zlib'
 ]);
 const NODE_BUILTINS = new Set(builtinModules.map((name) => name.replace(/^node:/, '')));
 
@@ -392,6 +393,7 @@ function entryReason(fn: FunctionNode): string | undefined {
 }
 
 function makeEntries(
+  functionsById: Map<string, FunctionNode>,
   functions: FunctionNode[],
   callSites: CallSite[],
   files: ParsedFile[],
@@ -421,7 +423,7 @@ function makeEntries(
     }
     const inMainGuard = metadata.get(`${call.file}:${call.line}:${call.raw}`) ?? false;
     if (inMainGuard || isEntryFile(call.file)) {
-      const fn = functions.find((candidate) => candidate.id === call.targetId);
+      const fn = functionsById.get(call.targetId);
       if (fn) {
         add(fn, inMainGuard ? 'Called from a Python __main__ guard.' : 'Called at top level in an entry-like file.');
       }
@@ -491,6 +493,7 @@ export interface ResolvedGraph {
 export function resolveGraph(files: ParsedFile[], aiResolutions: Map<string, string> = new Map()): ResolvedGraph {
   const context = makeContext(files);
   const functions = files.flatMap((file) => file.functions);
+  const functionsById = new Map(functions.map((fn) => [fn.id, fn]));
   const callSites: CallSite[] = files.flatMap((file) => file.calls).map((call): CallSite => ({
     ...call,
     status: 'unknown',
@@ -507,7 +510,7 @@ export function resolveGraph(files: ParsedFile[], aiResolutions: Map<string, str
       call.reason = 'The source file is no longer in the snapshot.';
       continue;
     }
-    const sourceFunction = call.sourceFunctionId ? functions.find((fn) => fn.id === call.sourceFunctionId) : undefined;
+    const sourceFunction = call.sourceFunctionId ? functionsById.get(call.sourceFunctionId) : undefined;
     const resolved = call.kind === 'jsx'
       ? resolveJsxCall(call.raw, file, sourceFunction, context)
       : resolveCall(call.raw, file, sourceFunction, context);
@@ -515,7 +518,7 @@ export function resolveGraph(files: ParsedFile[], aiResolutions: Map<string, str
     let aiGuessed = false;
     if (!target) {
       const aiTargetId = aiResolutions.get(call.id);
-      target = aiTargetId ? functions.find((fn) => fn.id === aiTargetId) : undefined;
+      target = aiTargetId ? functionsById.get(aiTargetId) : undefined;
       aiGuessed = Boolean(target);
     }
     if (target) {
@@ -567,7 +570,7 @@ export function resolveGraph(files: ParsedFile[], aiResolutions: Map<string, str
     }
   }
 
-  const entryPoints = makeEntries(functions, callSites, files, edges);
+  const entryPoints = makeEntries(functionsById, functions, callSites, files, edges);
   return { callSites, edges, entryPoints };
 }
 

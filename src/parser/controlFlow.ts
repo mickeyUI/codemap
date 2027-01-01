@@ -48,7 +48,7 @@ export function extractControlFlow(functionNode: SyntaxNode, source: string): Co
   };
 
   add('start', `Start ${name}`, functionNode);
-  if (/^\s*async\b/.test(source.slice(functionNode.startIndex, functionNode.startIndex + 100)) || functionNode.children.some((child) => child.type === 'async')) {
+  if (isAsync(functionNode, source)) {
     add('async', 'async function', functionNode);
   }
 

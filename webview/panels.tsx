@@ -196,14 +196,3 @@ export function SummaryPanel({ snapshot, aiSummary, aiStatus, onSummarize }: {
     </div>
   );
 }
-
-export function CollapsedFiles({ snapshot, onExpand }: { snapshot: ProjectSnapshot; onExpand: () => void }) {
-  const files = snapshot.files.filter((file) => file.functionCount > 0);
-  return (
-    <section className="card collapsed-card">
-      <div className="card-heading-row"><div><div className="eyebrow">Large graph protection</div><h2>{files.length} file groups are collapsed</h2></div><button type="button" className="primary-button" onClick={onExpand}>Expand graph</button></div>
-      <p className="muted">The repository has more than 40 functions. Expand when you are ready to lay out the full diagram.</p>
-      <div className="collapsed-file-grid">{files.map((file) => <div className="collapsed-file" key={file.file}><code>{file.file}</code><span>{file.functionCount} functions · {file.language}</span></div>)}</div>
-    </section>
-  );
-}

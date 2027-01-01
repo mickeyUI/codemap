@@ -18,6 +18,15 @@ interface ResolvedTsConfig {
 
 const CONFIG_NAMES = ['tsconfig.json', 'jsconfig.json'] as const;
 
+const nearestConfigCache = new Map<string, string | null>();
+const configAliasesCache = new Map<string, ModulePathAlias[]>();
+
+/** Clear cached tsconfig/jsconfig lookups (called at the start of a fresh scan). */
+export function clearModulePathAliasCache(): void {
+  nearestConfigCache.clear();
+  configAliasesCache.clear();
+}
+
 /** Strip JSONC comments without touching comment-like text inside strings. */
 function stripComments(text: string): string {
   let result = '';
@@ -136,19 +145,36 @@ async function findConfig(file: DiscoveredFile): Promise<string | undefined> {
   const root = path.resolve(file.root);
   let directory = path.dirname(path.resolve(file.absolutePath));
   if (directory !== root && !directory.startsWith(`${root}${path.sep}`)) return undefined;
+  const visited: string[] = [];
   while (true) {
+    const cacheKey = `${root}\0${directory}`;
+    if (nearestConfigCache.has(cacheKey)) {
+      const cached = nearestConfigCache.get(cacheKey) ?? undefined;
+      for (const key of visited) nearestConfigCache.set(key, cached ?? null);
+      return cached;
+    }
+    visited.push(cacheKey);
     for (const name of CONFIG_NAMES) {
       const candidate = path.join(directory, name);
       try {
         const stat = await fs.stat(candidate);
-        if (stat.isFile()) return candidate;
+        if (stat.isFile()) {
+          for (const key of visited) nearestConfigCache.set(key, candidate);
+          return candidate;
+        }
       } catch {
         // Try the next config name or parent directory.
       }
     }
-    if (directory === root) return undefined;
+    if (directory === root) {
+      for (const key of visited) nearestConfigCache.set(key, null);
+      return undefined;
+    }
     const parent = path.dirname(directory);
-    if (parent === directory) return undefined;
+    if (parent === directory) {
+      for (const key of visited) nearestConfigCache.set(key, null);
+      return undefined;
+    }
     directory = parent;
   }
 }
@@ -174,11 +200,18 @@ export async function loadModulePathAliases(file: DiscoveredFile): Promise<Modul
   if (file.language === 'python') return [];
   const configPath = await findConfig(file);
   if (!configPath) return [];
-  const config = await readConfig(configPath);
-  if (!config) return [];
+  const normalized = path.resolve(configPath);
+  const cached = configAliasesCache.get(normalized);
+  if (cached) return cached;
+  const config = await readConfig(normalized);
+  if (!config) {
+    configAliasesCache.set(normalized, []);
+    return [];
+  }
   const result: ModulePathAlias[] = [];
   for (const [pattern, targets] of Object.entries(config.paths)) {
     if (targets.length > 0) result.push({ pattern, targets });
   }
+  configAliasesCache.set(normalized, result);
   return result;
 }
