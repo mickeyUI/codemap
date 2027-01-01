@@ -1,0 +1,117 @@
+{
+  "name": "codemap-vscode",
+  "displayName": "CodeMap",
+  "description": "A local, interactive call-graph and control-flow explorer for Python, JavaScript, TypeScript, JSX and TSX repositories.",
+  "version": "0.1.0",
+  "publisher": "codemap",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://example.invalid/codemap"
+  },
+  "main": "./out/extension.js",
+  "engines": {
+    "vscode": "^1.105.0"
+  },
+  "categories": [
+    "Other",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onCommand:codemap.open",
+    "onCommand:codemap.refresh",
+    "onCommand:codemap.ai.configure",
+    "workspaceContains:**/*.{py,js,jsx,ts,tsx}"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "codemap.open",
+        "title": "CodeMap: Open Repository Map"
+      },
+      {
+        "command": "codemap.refresh",
+        "title": "CodeMap: Rescan Repository"
+      },
+      {
+        "command": "codemap.ai.configure",
+        "title": "CodeMap: Configure Optional AI"
+      }
+    ],
+    "configuration": {
+      "title": "CodeMap",
+      "properties": {
+        "codemap.maxFiles": {
+          "type": "number",
+          "default": 500,
+          "minimum": 1,
+          "maximum": 5000,
+          "description": "Maximum source files parsed by CodeMap."
+        },
+        "codemap.ai.provider": {
+          "type": "string",
+          "enum": [
+            "off",
+            "gemini",
+            "groq",
+            "ollama"
+          ],
+          "default": "off",
+          "description": "Optional AI provider. CodeMap works fully with this set to off."
+        },
+        "codemap.ai.geminiModel": {
+          "type": "string",
+          "default": "gemini-3.8-flash",
+          "description": "Gemini model ID; the default follows Google's current model documentation."
+        },
+        "codemap.ai.groqModel": {
+          "type": "string",
+          "default": "openai/gpt-oss-20b",
+          "description": "Groq model ID; the default follows Groq's current model documentation."
+        },
+        "codemap.ai.ollamaModel": {
+          "type": "string",
+          "default": "llama3.2",
+          "description": "Local Ollama model ID. Install the model with ollama pull llama3.2."
+        },
+        "codemap.ai.ollamaUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:11434",
+          "description": "Local Ollama server URL. No cloud request is made for Ollama."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test webview scripts eslint.config.mjs vitest.config.ts",
+    "test": "vitest run",
+    "test:integration": "npm run build && node scripts/run-integration.mjs",
+    "package": "npm run build && vsce package --no-dependencies -o CodeMap-0.1.0.vsix",
+    "check": "npm run typecheck && npm run lint && npm test && npm run build"
+  },
+  "dependencies": {
+    "@xyflow/react": "12.10.0",
+    "elkjs": "0.12.2",
+    "ignore": "7.0.5",
+    "react": "19.2.0",
+    "react-dom": "19.2.0",
+    "tree-sitter-wasms": "0.1.13",
+    "web-tree-sitter": "0.20.8"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.1",
+    "@types/node": "22.19.1",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2",
+    "@types/vscode": "1.105.0",
+    "@vscode/test-electron": "2.5.2",
+    "@vscode/vsce": "3.9.2",
+    "esbuild": "0.27.0",
+    "eslint": "9.39.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.46.4",
+    "vitest": "4.0.16"
+  }
+}
